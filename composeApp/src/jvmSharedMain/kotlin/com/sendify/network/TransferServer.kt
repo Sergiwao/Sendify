@@ -48,7 +48,8 @@ class TransferServer(
     private val onIncomingApprovalNeeded: (IncomingTransferRequest, CompletableDeferred<Boolean>) -> Unit,
     private val onPortalUpdate: (ActivePortalTransfer) -> Unit,
     private val onItemReceived: (ReceivedHistoryItem) -> Unit,
-    private val onTextReceivedForClipboard: (String) -> Unit
+    private val onTextReceivedForClipboard: (String) -> Unit,
+    private val onFinalizeFile: (savedPath: String, relativePath: String, fileName: String, mimeType: String) -> String = { p, _, _, _ -> p }
 ) {
     private data class ActiveSession(
         val sessionId: String,
@@ -290,13 +291,20 @@ class TransferServer(
                                 }
 
                                 if (!session.cancelled) {
-                                    session.savedPaths.add(targetFile.absolutePath)
+                                    val finalSize = targetFile.length()
+                                    val finalLocation = onFinalizeFile(
+                                        targetFile.absolutePath,
+                                        manifest.relativePath,
+                                        manifest.name,
+                                        manifest.mimeType
+                                    )
+                                    session.savedPaths.add(finalLocation)
                                     onItemReceived(
                                         ReceivedHistoryItem(
                                             id = UUID.randomUUID().toString(),
                                             title = manifest.name,
-                                            savedPath = targetFile.absolutePath,
-                                            sizeBytes = targetFile.length(),
+                                            savedPath = finalLocation,
+                                            sizeBytes = finalSize,
                                             kind = TransferKind.FILE,
                                             textContent = null,
                                             peerAlias = session.senderAlias,
@@ -335,8 +343,12 @@ class TransferServer(
                                 val openTarget = when {
                                     session.savedPaths.size == 1 -> session.savedPaths.first()
                                     session.savedPaths.size > 1 -> {
-                                        val firstParent = File(session.savedPaths.first()).parentFile
-                                        firstParent?.absolutePath ?: downloadDirProvider()
+                                        val first = session.savedPaths.first()
+                                        if (first.startsWith("content://")) {
+                                            first
+                                        } else {
+                                            File(first).parentFile?.absolutePath ?: downloadDirProvider()
+                                        }
                                     }
                                     else -> null
                                 }

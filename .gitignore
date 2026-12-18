@@ -14,5 +14,6 @@ local.properties
 Thumbs.db
 
 # Large binary installers (published via GitHub Releases)
+releases/
 website/downloads/*.apk
 website/downloads/*.exe

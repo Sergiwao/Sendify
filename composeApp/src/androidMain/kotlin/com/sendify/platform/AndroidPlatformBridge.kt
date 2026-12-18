@@ -2,21 +2,27 @@ package com.sendify.platform
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import com.sendify.model.DevicePlatform
 import com.sendify.model.OutgoingPayload
 import com.sendify.model.TransferKind
 import kotlinx.coroutines.CompletableDeferred
 import java.io.File
+import java.io.FileInputStream
 import java.util.UUID
 
 class AndroidPlatformBridge(
@@ -69,8 +75,7 @@ class AndroidPlatformBridge(
     }
 
     override suspend fun pickDownloadDirectory(): String? {
-        // On Android, scoped storage saves directly into app-accessible Downloads/Sendify
-        return defaultDownloadDir()
+        return "Galerie (Images) & Téléchargements/Sendify"
     }
 
     fun onFilesPicked(uris: List<Uri>) {
@@ -107,7 +112,7 @@ class AndroidPlatformBridge(
                     if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
                 }
             }
-            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            val mime = context.contentResolver.getType(uri) ?: resolveMimeType(displayName)
             OutgoingPayload(
                 id = UUID.randomUUID().toString(),
                 name = displayName,
@@ -135,12 +140,106 @@ class AndroidPlatformBridge(
                         relativePath = "$prefix/$childName",
                         sizeBytes = child.length().coerceAtLeast(1L),
                         kind = TransferKind.FILE,
-                        mimeType = child.type ?: "application/octet-stream",
+                        mimeType = child.type ?: resolveMimeType(childName),
                         sourceRef = child.uri.toString()
                     )
                 )
             }
         }
+    }
+
+    /**
+     * Publishes received files to Android MediaStore:
+     * - Images -> Pictures/Sendify (appears immediately in Gallery Recents)
+     * - Videos -> Movies/Sendify (appears immediately in Gallery Recents)
+     * - Docs & other files -> Downloads/Sendify[/subfolders] (visible in any File Manager)
+     */
+    override fun finalizeReceivedFile(
+        tempOrSavedPath: String,
+        relativePath: String,
+        fileName: String,
+        mimeType: String
+    ): String {
+        val sourceFile = File(tempOrSavedPath)
+        if (!sourceFile.exists() || !sourceFile.isFile) return tempOrSavedPath
+
+        val resolvedMime = if (mimeType.isBlank() || mimeType == "application/octet-stream") {
+            resolveMimeType(fileName)
+        } else {
+            mimeType
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                val resolver = context.contentResolver
+                val nowMs = System.currentTimeMillis()
+                val nowSec = nowMs / 1000L
+
+                val isImage = resolvedMime.startsWith("image/")
+                val isVideo = resolvedMime.startsWith("video/")
+
+                val collectionUri: Uri
+                val relDir: String
+
+                if (isImage) {
+                    collectionUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    relDir = "${Environment.DIRECTORY_PICTURES}/Sendify"
+                } else if (isVideo) {
+                    collectionUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    relDir = "${Environment.DIRECTORY_MOVIES}/Sendify"
+                } else {
+                    collectionUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                    val subPath = extractSubfolder(relativePath)
+                    relDir = if (subPath.isNotEmpty()) {
+                        "${Environment.DIRECTORY_DOWNLOADS}/Sendify/$subPath"
+                    } else {
+                        "${Environment.DIRECTORY_DOWNLOADS}/Sendify"
+                    }
+                }
+
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+                    put(MediaStore.MediaColumns.DATE_ADDED, nowSec)
+                    put(MediaStore.MediaColumns.DATE_MODIFIED, nowSec)
+                    if (isImage || isVideo) {
+                        put(MediaStore.MediaColumns.DATE_TAKEN, nowMs)
+                    }
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+
+                val insertedUri = resolver.insert(collectionUri, values)
+                if (insertedUri != null) {
+                    resolver.openOutputStream(insertedUri)?.use { outStream ->
+                        FileInputStream(sourceFile).use { inStream ->
+                            inStream.copyTo(outStream, bufferSize = 64 * 1024)
+                        }
+                        outStream.flush()
+                    }
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    resolver.update(insertedUri, doneValues, null, null)
+                    sourceFile.delete()
+                    return insertedUri.toString()
+                }
+            } catch (_: Exception) {
+                // Fallback to local file path if MediaStore insert fails
+            }
+        } else {
+            try {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(sourceFile.absolutePath),
+                    arrayOf(resolvedMime),
+                    null
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        return tempOrSavedPath
     }
 
     override fun readClipboardText(): String? {
@@ -162,11 +261,37 @@ class AndroidPlatformBridge(
 
     override fun openFileOrFolder(path: String) {
         try {
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.fromFile(File(path)), "*/*")
+            val uri: Uri
+            val mime: String
+
+            if (path.startsWith("content://")) {
+                uri = Uri.parse(path)
+                mime = context.contentResolver.getType(uri) ?: "*/*"
+            } else {
+                val file = File(path)
+                if (!file.exists()) return
+                uri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                mime = resolveMimeType(file.name)
+            }
+
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(intent)
+
+            try {
+                context.startActivity(viewIntent)
+            } catch (_: Exception) {
+                val chooser = Intent.createChooser(viewIntent, "Ouvrir avec").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }
         } catch (_: Exception) {
         }
     }
@@ -207,6 +332,36 @@ class AndroidPlatformBridge(
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun extractSubfolder(relativePath: String): String {
+        val parts = relativePath.replace('\\', '/').split('/').filter { it.isNotBlank() && it != "." && it != ".." }
+        return if (parts.size > 1) parts.dropLast(1).joinToString("/") else ""
+    }
+
+    private fun resolveMimeType(fileName: String): String {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isBlank()) return "application/octet-stream"
+        val mapped = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        if (!mapped.isNullOrBlank()) return mapped
+        return when (ext) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "heic", "heif" -> "image/heic"
+            "bmp" -> "image/bmp"
+            "mp4" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "mov" -> "video/quicktime"
+            "webm" -> "video/webm"
+            "pdf" -> "application/pdf"
+            "zip" -> "application/zip"
+            "apk" -> "application/vnd.android.package-archive"
+            "txt" -> "text/plain"
+            "mp3" -> "audio/mpeg"
+            else -> "application/octet-stream"
         }
     }
 }

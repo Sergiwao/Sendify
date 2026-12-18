@@ -21,4 +21,15 @@ interface PlatformBridge {
     fun triggerHaptic(strong: Boolean = false)
 
     fun openInputStream(sourceRef: String): Any?
+
+    /**
+     * Finalizes a received file (e.g. publishes to Android MediaStore Gallery / Downloads/Sendify).
+     * Returns the final path or content:// URI that can be opened directly.
+     */
+    fun finalizeReceivedFile(
+        tempOrSavedPath: String,
+        relativePath: String,
+        fileName: String,
+        mimeType: String
+    ): String = tempOrSavedPath
 }

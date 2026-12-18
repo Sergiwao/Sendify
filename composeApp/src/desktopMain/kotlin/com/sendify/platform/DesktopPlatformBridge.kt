@@ -6,6 +6,8 @@ import com.sendify.model.TransferKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
+import java.awt.FileDialog
+import java.awt.Frame
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
@@ -13,17 +15,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.InetAddress
 import java.util.UUID
-import javax.swing.JFileChooser
-import javax.swing.SwingUtilities
-import javax.swing.UIManager
 
 class DesktopPlatformBridge : PlatformBridge {
-    init {
-        try {
-            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName())
-        } catch (_: Exception) {
-        }
-    }
 
     override val platform: DevicePlatform = run {
         val os = System.getProperty("os.name").lowercase()
@@ -57,50 +50,67 @@ class DesktopPlatformBridge : PlatformBridge {
         return base.absolutePath
     }
 
+    /**
+     * Native OS File Explorer dialog (Windows 10/11 Explorer via AWT FileDialog).
+     */
     override suspend fun pickFiles(): List<OutgoingPayload> = withContext(Dispatchers.IO) {
-        var selected: Array<File> = emptyArray()
-        SwingUtilities.invokeAndWait {
-            val chooser = JFileChooser().apply {
-                dialogTitle = "Sélectionner des fichiers à envoyer"
-                isMultiSelectionEnabled = true
-                fileSelectionMode = JFileChooser.FILES_ONLY
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                selected = chooser.selectedFiles
-            }
+        val dialog = FileDialog(null as Frame?, "Sélectionner des fichiers à envoyer", FileDialog.LOAD).apply {
+            isMultipleMode = true
+            isVisible = true
         }
-        filesToPayloads(selected.toList())
+        val selected = dialog.files?.toList().orEmpty()
+        dialog.dispose()
+        filesToPayloads(selected)
     }
 
+    /**
+     * Native Windows Explorer folder picker via Windows Forms modern FolderBrowserDialog.
+     */
     override suspend fun pickFolder(): List<OutgoingPayload> = withContext(Dispatchers.IO) {
-        var folder: File? = null
-        SwingUtilities.invokeAndWait {
-            val chooser = JFileChooser().apply {
-                dialogTitle = "Sélectionner un dossier à envoyer"
-                isMultiSelectionEnabled = false
-                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                folder = chooser.selectedFile
-            }
-        }
-        val dir = folder ?: return@withContext emptyList()
-        filesToPayloads(listOf(dir))
+        val folder = pickNativeWindowsFolder("Sélectionner un dossier à envoyer", null)
+            ?: return@withContext emptyList()
+        filesToPayloads(listOf(folder))
     }
 
     override suspend fun pickDownloadDirectory(): String? = withContext(Dispatchers.IO) {
-        var folder: File? = null
-        SwingUtilities.invokeAndWait {
-            val chooser = JFileChooser(File(defaultDownloadDir())).apply {
-                dialogTitle = "Choisir le dossier de réception Sendify"
-                isMultiSelectionEnabled = false
-                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                folder = chooser.selectedFile
-            }
-        }
+        val folder = pickNativeWindowsFolder("Choisir le dossier de réception Sendify", defaultDownloadDir())
         folder?.apply { mkdirs() }?.absolutePath
+    }
+
+    private fun pickNativeWindowsFolder(title: String, initialPath: String?): File? {
+        return try {
+            val safeTitle = title.replace("'", "''")
+            val safeInitial = (initialPath ?: "").replace("'", "''")
+            val script = buildString {
+                append("Add-Type -AssemblyName System.Windows.Forms; ")
+                append("[System.Windows.Forms.Application]::EnableVisualStyles(); ")
+                append("\$d = New-Object System.Windows.Forms.FolderBrowserDialog; ")
+                append("\$d.Description = '$safeTitle'; ")
+                append("\$d.UseDescriptionForTitle = \$true; ")
+                append("\$d.AutoUpgradeEnabled = \$true; ")
+                append("\$d.ShowNewFolderButton = \$true; ")
+                if (safeInitial.isNotBlank()) {
+                    append("if (Test-Path '$safeInitial') { \$d.SelectedPath = '$safeInitial' }; ")
+                }
+                append("\$owner = New-Object System.Windows.Forms.Form; ")
+                append("\$owner.TopMost = \$true; ")
+                append("if (\$d.ShowDialog(\$owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output \$d.SelectedPath }")
+            }
+            val process = ProcessBuilder(
+                "powershell.exe",
+                "-NoProfile",
+                "-STA",
+                "-WindowStyle", "Hidden",
+                "-Command", script
+            ).redirectErrorStream(true).start()
+
+            val output = process.inputStream.bufferedReader(Charsets.UTF_8).readText().trim()
+            process.waitFor()
+            val pathLine = output.lines().lastOrNull { it.isNotBlank() }?.trim()
+            if (!pathLine.isNullOrBlank()) File(pathLine).takeIf { it.exists() } else null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun filesToPayloads(files: List<File>): List<OutgoingPayload> {

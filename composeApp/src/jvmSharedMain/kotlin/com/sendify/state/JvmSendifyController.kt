@@ -122,6 +122,9 @@ class JvmSendifyController(
         onTextReceivedForClipboard = { text ->
             platformBridge.writeClipboardText(text)
             showBanner("Texte reçu et copié dans le presse-papiers")
+        },
+        onFinalizeFile = { savedPath, relativePath, fileName, mimeType ->
+            platformBridge.finalizeReceivedFile(savedPath, relativePath, fileName, mimeType)
         }
     )
 
