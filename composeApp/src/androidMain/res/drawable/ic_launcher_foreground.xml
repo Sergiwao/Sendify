@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer upper-right geometric portal arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M67.8,31.2 A26.5,26.5 0 0,1 78.6,64.0"
+        android:strokeWidth="6.2"
+        android:strokeColor="#FF9F0A"
+        android:strokeLineCap="round" />
+    <!-- Outer lower-left geometric portal arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M40.2,76.8 A26.5,26.5 0 0,1 29.4,44.0"
+        android:strokeWidth="6.2"
+        android:strokeColor="#FF9F0A"
+        android:strokeLineCap="round" />
+    <!-- Inner white precision arcs -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M39.5,45.5 A17.0,17.0 0 0,1 60.5,38.3"
+        android:strokeWidth="4.2"
+        android:strokeColor="#F5F5F7"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68.5,62.5 A17.0,17.0 0 0,1 47.5,69.7"
+        android:strokeWidth="4.2"
+        android:strokeColor="#F5F5F7"
+        android:strokeLineCap="round" />
+    <!-- Central aperture point -->
+    <path
+        android:fillColor="#FF9F0A"
+        android:pathData="M54,48.8 A5.2,5.2 0 1,1 53.99,48.8 Z" />
+</vector>
